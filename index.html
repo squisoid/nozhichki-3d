@@ -538,7 +538,7 @@ function figure(color, kind) {
     const fl = add(new THREE.ConeGeometry(.08, .22, 8), hair, .06, 1.43, .25); fl.rotation.set(1.9, 0, .4);
   } else {
     // белая панамка
-    const pan = mat(0xf6f3ea, { flatShading: false });
+    const pan = mat(0xf6f3ea, { flatShading: false, side: THREE.DoubleSide });
     add(lathe([[0, .2], [.2, .19], [.28, .1], [.31, .02], [.43, -.06], [.44, -.08], [.3, -.02], [0, -.02]], 28), pan, 0, 1.45, 0);
   }
   const eyes = [];
