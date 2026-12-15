@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ножички 3D</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#1d1a16;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#f3ead8;user-select:none}
+  canvas{display:block;touch-action:none}
+  #hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;padding:12px;pointer-events:none;gap:12px}
+  .p{background:#000a;padding:8px 12px;border-radius:10px;min-width:130px;border:2px solid transparent;transition:border-color .2s}
+  .p.on{border-color:#f3ead8}
+  .p b{display:block;font-size:15px}
+  .p span{font-size:13px;opacity:.85}
+  .bar{height:6px;background:#fff2;border-radius:3px;margin-top:6px;overflow:hidden}
+  .bar i{display:block;height:100%;transition:width .5s}
+  #msg{position:fixed;top:22%;left:50%;transform:translateX(-50%);font-size:clamp(24px,5vw,44px);font-weight:800;text-shadow:0 2px 10px #000;pointer-events:none;transition:opacity .4s;text-align:center;white-space:nowrap}
+  #ctl{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);display:flex;gap:8px;flex-wrap:wrap;justify-content:center;width:max-content;max-width:96vw}
+  button{font:inherit;font-size:15px;padding:10px 14px;border:0;border-radius:10px;background:#f3ead8;color:#1d1a16;font-weight:700;cursor:pointer}
+  button.s{background:#000a;color:#f3ead8}
+  button:disabled{opacity:.4;cursor:default}
+  #help{position:fixed;bottom:66px;left:50%;transform:translateX(-50%);font-size:13px;text-align:center;width:92%;text-shadow:0 1px 4px #000}
+</style>
+</head>
+<body>
+<div id="hud">
+  <div class="p" id="p0"><b></b><span></span><div class="bar"><i style="background:#e0533d"></i></div></div>
+  <div class="p" id="p1"><b></b><span></span><div class="bar"><i style="background:#3d8de0"></i></div></div>
+</div>
+<div id="msg"></div>
+<div id="help">Наведи прицел на землю соперника · колесо, Q/E — повернуть лезвие · клик или пробел — бросок.<br>Кольцо пульсирует: чем оно меньше в момент броска, тем точнее. Нож отрезает участок по линии лезвия.</div>
+<div id="ctl">
+  <button class="s" id="rl" title="Повернуть лезвие">⟲</button>
+  <button id="go">Бросок</button>
+  <button class="s" id="rr" title="Повернуть лезвие">⟳</button>
+  <button class="s" id="mode"></button>
+  <button class="s" id="new">Заново</button>
+</div>
+<script type="module">
+import * as THREE from './vendor/three.module.js';
+import { area, inside, cut, minWidth, centroid } from './geo.js';
+
+const FOOT = 0.5;          // уже этого на участке не устоять — проигрыш
+const SMIN = 0.04, SMAX = 0.85; // разброс броска (радиус кольца)
+const STICK = 0.8;         // шанс, что нож воткнётся
+const COLORS = [0xe0533d, 0x3d8de0];
+const START_AREA = 16;
+const $ = id => document.getElementById(id);
+
+// --- сцена ---
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9cc3de);
+scene.fog = new THREE.Fog(0x9cc3de, 22, 55);
+const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  cam.aspect = innerWidth / innerHeight;
+  const d = cam.aspect < 1 ? 11 / cam.aspect + 2 : 12.5;
+  cam.position.set(0, d * 0.8, d * 0.7);
+  cam.lookAt(0, 0, 0.6);
+  cam.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+scene.add(new THREE.HemisphereLight(0xe6efff, 0x5a4630, 1.4));
+const sun = new THREE.DirectionalLight(0xfff3dd, 2.2);
+sun.position.set(6, 12, 5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9 });
+scene.add(sun);
+
+// земля — процедурная текстура
+function dirtTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#7a5a3a'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 6000; i++) {
+    const v = Math.random();
+    g.fillStyle = `rgba(${v < .5 ? '40,25,10' : '200,170,120'},${Math.random() * .25})`;
+    g.fillRect(Math.random() * 256, Math.random() * 256, 1 + Math.random() * 3, 1 + Math.random() * 3);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(14, 14);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(70, 70), new THREE.MeshStandardMaterial({ map: dirtTexture(), roughness: 1 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+// камешки и трава вокруг поля
+const rockMat = new THREE.MeshStandardMaterial({ color: 0x8a8580, roughness: .9, flatShading: true });
+const grassMat = new THREE.MeshStandardMaterial({ color: 0x5f8a3a, roughness: 1, flatShading: true });
+for (let i = 0; i < 90; i++) {
+  const x = (Math.random() - .5) * 30, z = (Math.random() - .5) * 20;
+  if (Math.abs(x) < 4.8 && Math.abs(z) < 2.8) continue;
+  const grass = Math.random() < .6;
+  const m = new THREE.Mesh(grass ? new THREE.ConeGeometry(.12 + Math.random() * .15, .3 + Math.random() * .4, 5) : new THREE.DodecahedronGeometry(.08 + Math.random() * .2), grass ? grassMat : rockMat);
+  m.position.set(x, grass ? .15 : .03, z); m.rotation.y = Math.random() * 6; m.castShadow = true; scene.add(m);
+}
+
+// --- объекты ---
+function polyMesh(P, color, opacity, y) {
+  const g = new THREE.ShapeGeometry(new THREE.Shape(P.map(([x, z]) => new THREE.Vector2(x, -z))));
+  g.rotateX(-Math.PI / 2);
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color, transparent: true, opacity, depthWrite: false, roughness: 1 }));
+  m.position.y = y; m.receiveShadow = true;
+  return m;
+}
+function polyLine(P, y) {
+  const g = new THREE.BufferGeometry().setFromPoints(P.map(([x, z]) => new THREE.Vector3(x, y, z)));
+  return new THREE.LineLoop(g, new THREE.LineBasicMaterial({ color: 0xf6f0e0 }));
+}
+function drawTerr(pl) {
+  if (pl.mesh) { scene.remove(pl.mesh, pl.line); pl.mesh.geometry.dispose(); pl.line.geometry.dispose(); }
+  pl.mesh = polyMesh(pl.poly, pl.color, .45, .01);
+  pl.line = polyLine(pl.poly, .02);
+  scene.add(pl.mesh, pl.line);
+}
+function figure(color) {
+  const g = new THREE.Group();
+  const cloth = new THREE.MeshStandardMaterial({ color, roughness: .7 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xf1c9a5, roughness: .8 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(.22, .6, 4, 14), cloth); body.position.y = .55;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(.17, 18, 14), skin); head.position.y = 1.2;
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(.18, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), cloth); cap.position.y = 1.23;
+  for (const m of [body, head, cap]) { m.castShadow = true; g.add(m); }
+  scene.add(g);
+  return g;
+}
+function makeKnife() {
+  const outer = new THREE.Group(), inner = new THREE.Group();
+  const steel = new THREE.MeshStandardMaterial({ color: 0xdfe4ea, metalness: .9, roughness: .22 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x6b3f1f, roughness: .7 });
+  const s = new THREE.Shape();
+  s.moveTo(0, 0); s.lineTo(.05, .14); s.lineTo(.05, .44); s.lineTo(-.045, .44); s.lineTo(-.045, .1); s.closePath();
+  const bladeG = new THREE.ExtrudeGeometry(s, { depth: .012, bevelEnabled: false }); bladeG.translate(0, 0, -.006);
+  const blade = new THREE.Mesh(bladeG, steel);
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(.15, .03, .04), steel); guard.position.y = .455;
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(.075, .3, .04), wood); handle.position.y = .62;
+  for (const m of [blade, guard, handle]) { m.castShadow = true; inner.add(m); }
+  inner.position.y = -.4; // центр вращения посередине ножа
+  outer.add(inner); outer.rotation.order = 'YXZ';
+  scene.add(outer);
+  return outer;
+}
+const knife = makeKnife();
+
+// прицел: пульсирующее кольцо + линия лезвия
+const reticle = new THREE.Group();
+const ring = new THREE.Mesh(new THREE.RingGeometry(.93, 1, 56), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .85, depthWrite: false }));
+ring.rotation.x = -Math.PI / 2;
+const dot = new THREE.Mesh(new THREE.CircleGeometry(.05, 16), ring.material); dot.rotation.x = -Math.PI / 2;
+const bladeLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-3, 0, 0), new THREE.Vector3(3, 0, 0)]),
+  new THREE.LineDashedMaterial({ color: 0xffee88, dashSize: .15, gapSize: .1 }));
+bladeLine.computeLineDistances();
+reticle.add(ring, dot, bladeLine); reticle.position.y = .03; scene.add(reticle);
+
+// --- игра ---
+let vsAI = true, players = [], turn = 0, phase = 'aim', ang = Math.PI / 2, flight = null, fx = [], time = 0, msgTimer;
+const aim = new THREE.Vector3(2, 0, 0);
+const names = () => vsAI ? ['Вы', 'Компьютер'] : ['Игрок 1', 'Игрок 2'];
+const isHuman = () => !(vsAI && turn === 1);
+const scatterNow = () => SMIN + (SMAX - SMIN) * (.5 + .5 * Math.sin(time * 3.3));
+
+function msg(text, hold = 1500) {
+  const m = $('msg'); m.textContent = text; m.style.opacity = 1;
+  clearTimeout(msgTimer); if (hold) msgTimer = setTimeout(() => m.style.opacity = 0, hold);
+}
+function hud() {
+  players.forEach((p, i) => {
+    const el = $('p' + i), pct = Math.round(area(p.poly) / START_AREA * 100);
+    el.querySelector('b').textContent = names()[i];
+    el.querySelector('span').textContent = `земли: ${pct}%`;
+    el.querySelector('i').style.width = pct + '%';
+    el.classList.toggle('on', i === turn && phase !== 'over');
+  });
+  $('mode').textContent = vsAI ? 'Режим: против компьютера' : 'Режим: вдвоём';
+  const can = phase === 'aim' && isHuman();
+  for (const id of ['go', 'rl', 'rr']) $(id).disabled = !can;
+}
+function newGame() {
+  players.forEach(p => scene.remove(p.mesh, p.line, p.fig));
+  players = [0, 1].map(i => {
+    const p = { poly: i ? [[0, -2], [4, -2], [4, 2], [0, 2]] : [[-4, -2], [0, -2], [0, 2], [-4, 2]], color: COLORS[i], fig: figure(COLORS[i]) };
+    drawTerr(p);
+    const [x, z] = centroid(p.poly); p.fig.position.set(x, 0, z); p.target = p.fig.position.clone();
+    return p;
+  });
+  turn = 0; startTurn();
+}
+function startTurn() {
+  phase = 'aim';
+  const me = players[turn], [ox, oz] = centroid(players[1 - turn].poly);
+  aim.set(ox, 0, oz);
+  hud();
+  msg(`Ходит: ${names()[turn]}`, 1200);
+  if (!isHuman()) setTimeout(aiThrow, 1300);
+}
+function aiThrow() {
+  const opp = players[1 - turn].poly, xs = opp.map(v => v[0]), zs = opp.map(v => v[1]);
+  let best = { s: -1 };
+  for (let i = 0; i < 80; i++) {
+    const p = [Math.min(...xs) + Math.random() * (Math.max(...xs) - Math.min(...xs)), Math.min(...zs) + Math.random() * (Math.max(...zs) - Math.min(...zs))];
+    if (!inside(opp, p)) continue;
+    const a = Math.random() * Math.PI, c = cut(opp, p, a);
+    // ponytail: жадный ИИ — режет побольше и чуть отступает от края, чтобы не промахнуться
+    const s = c ? area(c.lost) - (minWidth(c.lost) < .6 ? 1.5 : 0) + (minWidth(c.keep) < FOOT ? 50 : 0) : 0;
+    if (s > best.s) best = { s, p, a };
+  }
+  aim.set(best.p[0], 0, best.p[1]); ang = best.a;
+  setTimeout(() => throwKnife(.15 + Math.random() * .45), 600);
+}
+function throwKnife(scatter) {
+  if (phase !== 'aim') return;
+  phase = 'fly'; hud();
+  const r = scatter * Math.sqrt(Math.random()), th = Math.random() * Math.PI * 2;
+  const stick = Math.random() < STICK;
+  const to = new THREE.Vector3(aim.x + r * Math.cos(th), stick ? .36 : .03, aim.z + r * Math.sin(th));
+  const from = players[turn].fig.position.clone().add(new THREE.Vector3(0, 1.1, 0));
+  flight = { from, to, t: 0, dur: .95, stick, ang: ang + (Math.random() - .5) * .12 };
+}
+function land() {
+  const { to, stick, ang: a } = flight, opp = players[1 - turn], p = [to.x, to.z];
+  flight = null;
+  let over = false;
+  if (!stick) msg('Не воткнулся!');
+  else if (!inside(opp.poly, p)) msg('Мимо!');
+  else {
+    const c = cut(opp.poly, p, a);
+    if (!c) msg('Мимо!');
+    else {
+      opp.poly = c.keep; drawTerr(opp);
+      const piece = polyMesh(c.lost, opp.color, .6, .012); scene.add(piece);
+      fx.push({ obj: piece, t: 0 });
+      const [x, z] = centroid(c.keep); opp.target = new THREE.Vector3(x, 0, z);
+      if (minWidth(c.keep) < FOOT) {
+        over = true; phase = 'over'; opp.fall = 0;
+        msg(`${names()[turn]} ${vsAI && turn === 0 ? 'победили' : 'победил'}! 🔪`, 0);
+      } else msg(`Отрезал ${Math.round(area(c.lost) / START_AREA * 100)}%!`);
+    }
+  }
+  hud();
+  if (!over) setTimeout(() => { turn = 1 - turn; startTurn(); }, 1500);
+}
+
+// --- ввод ---
+const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), ndc = new THREE.Vector2();
+function pick(e) {
+  ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, cam);
+  if (ray.ray.intersectPlane(plane, aim)) { aim.x = THREE.MathUtils.clamp(aim.x, -6, 6); aim.z = THREE.MathUtils.clamp(aim.z, -4, 4); }
+}
+const canAim = () => phase === 'aim' && isHuman();
+const cv = renderer.domElement;
+cv.addEventListener('pointermove', e => canAim() && pick(e));
+cv.addEventListener('pointerdown', e => {
+  if (!canAim()) return;
+  pick(e);
+  if (e.pointerType === 'mouse' && e.button === 0) throwKnife(scatterNow());
+});
+cv.addEventListener('wheel', e => { if (canAim()) { ang += Math.sign(e.deltaY) * .15; e.preventDefault(); } }, { passive: false });
+addEventListener('keydown', e => {
+  if (!canAim()) return;
+  if (e.code === 'KeyQ' || e.code === 'ArrowLeft') ang += .15;
+  if (e.code === 'KeyE' || e.code === 'ArrowRight') ang -= .15;
+  if (e.code === 'Space') { e.preventDefault(); throwKnife(scatterNow()); }
+});
+$('rl').onclick = () => ang += .3;
+$('rr').onclick = () => ang -= .3;
+$('go').onclick = () => canAim() && throwKnife(scatterNow());
+$('new').onclick = newGame;
+$('mode').onclick = () => { vsAI = !vsAI; newGame(); };
+
+// --- цикл ---
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .05); time += dt;
+  const aiming = phase === 'aim' && isHuman();
+  reticle.visible = phase === 'aim';
+  reticle.position.set(aim.x, .03, aim.z);
+  reticle.rotation.y = -ang;
+  ring.scale.setScalar(aiming ? scatterNow() : .3);
+  ring.visible = aiming;
+
+  for (const p of players) {
+    p.fig.position.lerp(p.target, 1 - Math.exp(-dt * 5));
+    if (p.fall !== undefined && p.fall < 1) { p.fall = Math.min(1, p.fall + dt * 1.5); p.fig.rotation.z = p.fall * p.fall * Math.PI / 2; }
+  }
+  if (flight) {
+    flight.t += dt;
+    const k = Math.min(flight.t / flight.dur, 1);
+    knife.position.lerpVectors(flight.from, flight.to, k);
+    knife.position.y += 2.6 * 4 * k * (1 - k);
+    knife.rotation.set(k * Math.PI * 4 + k * (flight.stick ? .25 : Math.PI / 2), -flight.ang, 0);
+    if (k === 1) land();
+  } else if (phase === 'aim') {
+    // нож в руке у того, кто ходит
+    const f = players[turn].fig.position;
+    knife.position.set(f.x + .32, .95, f.z + .1);
+    knife.rotation.set(Math.PI, -ang, 0);
+  }
+  for (const f of fx) {
+    f.t += dt;
+    f.obj.position.y = .012 - f.t * .4;
+    f.obj.material.opacity = Math.max(0, .6 - f.t * .6);
+    if (f.t > 1) { scene.remove(f.obj); f.obj.geometry.dispose(); f.done = true; }
+  }
+  fx = fx.filter(f => !f.done);
+  renderer.render(scene, cam);
+});
+
+newGame();
+</script>
+</body>
+</html>
